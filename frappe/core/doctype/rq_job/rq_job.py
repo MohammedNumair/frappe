@@ -26,6 +26,7 @@ from frappe.utils.background_jobs import get_queues, get_redis_conn
 QUEUES = ["default", "long", "short"]
 JOB_STATUSES = ["queued", "started", "failed", "finished", "deferred", "scheduled", "canceled"]
 JOB_FETCH_BATCH_SIZE = 100
+ORDERED_COMPARISON_OPERATORS = {">", "<", ">=", "<="}
 
 
 def check_permissions(method):
@@ -175,7 +176,7 @@ def serialize_job(job: Job) -> frappe._dict:
 		status=job.get_status(),
 		started_at=convert_utc_to_system_timezone(job.started_at) if job.started_at else "",
 		ended_at=convert_utc_to_system_timezone(job.ended_at) if job.ended_at else "",
-		time_taken=(job.ended_at - job.started_at).total_seconds() if job.ended_at else "",
+		time_taken=(job.ended_at - job.started_at).total_seconds() if job.ended_at else None,
 		exc_info=exc_info,
 		arguments=frappe.as_json(job.kwargs),
 		timeout=job.timeout,
@@ -217,13 +218,23 @@ def filter_job_ids(job_ids: list[str], filters, limit: int | None = None) -> lis
 	matched_job_ids = []
 	for job_id_batch in create_batch(job_ids, JOB_FETCH_BATCH_SIZE):
 		jobs = Job.fetch_many(job_ids=job_id_batch, connection=conn)
-		matched_job_ids.extend(
-			job.id for job in jobs if job and evaluate_filters(serialize_job(job), filters)
-		)
+		matched_job_ids.extend(job.id for job in jobs if job and job_matches_filters(job, filters))
 		if limit is not None and len(matched_job_ids) >= limit:
 			return matched_job_ids[:limit]
 
 	return matched_job_ids
+
+
+def job_matches_filters(job: Job, filters) -> bool:
+	serialized_job = serialize_job(job)
+	if any(
+		filter.operator in ORDERED_COMPARISON_OPERATORS
+		and serialized_job.get(filter.fieldname) in (None, "")
+		for filter in filters
+	):
+		return False
+
+	return evaluate_filters(serialized_job, filters)
 
 
 def _eval_filters(filter, values: list[str]) -> list[str]:

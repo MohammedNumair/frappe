@@ -130,6 +130,22 @@ class TestRQJob(IntegrationTestCase):
 
 		self.assertEqual(mock_fetch_many.call_count, 2)
 
+	def test_filter_job_ids_with_empty_duration(self):
+		filters = Filters({"time_taken": (">", 5)}, doctype="RQ Job")
+		job = frappe._dict(id="unfinished-job")
+
+		with (
+			patch.object(rq_job, "get_redis_conn"),
+			patch.object(Job, "fetch_many", return_value=[job]),
+			patch.object(rq_job, "serialize_job", return_value={"time_taken": None}),
+			patch.object(
+				rq_job,
+				"evaluate_filters",
+				side_effect=AssertionError("empty duration was compared"),
+			),
+		):
+			self.assertEqual(filter_job_ids([job.id], filters), [])
+
 	def test_configurable_ttl(self):
 		frappe.conf.rq_job_failure_ttl = 600
 		job = frappe.enqueue(method=self.BG_JOB, queue="short")
